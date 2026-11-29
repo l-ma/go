@@ -2398,6 +2398,53 @@ func (r *reader) expr() (res ir.Node) {
 		}
 		return typecheck.Expr(r.curfn, ir.NewTypeAssertExpr(pos, x, typ.Type()))
 
+	case exprFrom:
+		// first part: read the parts of the query in the order that the writer wrote them
+		// order must be the same between writer and reader
+		pos := r.pos()     // w.pos(expr)
+		typ := r.typ()     // w.typ(typ)
+		y := r.expr()      // w.expr(expr.Y)
+		x, _ := r.assign() // w.assign(expr.X)
+		name := x.(*ir.Name)
+		cond := r.expr()      // w.expr(expr.E)
+		sel := r.expr()       // w.expr(expr.A)
+		rtype := r.rtype(pos) // w.rtype(...)
+
+		// second part: build the IR for the query out of existing node kinds
+		// the query becomes:
+		//
+		//      tmp := []T(nil)
+		//      for _, X := range Y {
+		//      	if E {
+		//      		tmp = append(tmp, A)
+		//      	}
+		//      }
+		//      // value of the expression: tmp
+		//
+		// nodes are built from the inside out, because each node needs its children to exist first.
+		tmp := r.temp(pos, typ)                 // create a hidden variable tmp
+		zero := ir.NewAssignStmt(pos, tmp, nil) // set the value of tmp to its zero (e.g., nil for a slice)
+
+		// innermost statement: tmp = append(tmp, A)
+		app := ir.NewCallExpr(pos, ir.OAPPEND, nil, []ir.Node{tmp, sel}) // the call append(tmp, A)
+		app.RType = rtype                                                // element type descriptor, used by the runtime if append has to grow the slices
+		appendStmt := ir.NewAssignStmt(pos, tmp, app)                    // assign the result back to tmp
+
+		// only append when the where condition holds: if E { <appendStmt> }
+		ifStmt := ir.NewIfStmt(pos, cond, []ir.Node{appendStmt}, nil) // args: condition, then-body, else-body (none)
+
+		// loop over Y, declaring X as the loop variable: for _, X := range Y { <ifStmt> }
+		blank := typecheck.AssignExpr(r.curfn, ir.BlankNode)                  // "_" for the index, which we don't use
+		rang := ir.NewRangeStmt(pos, blank, name, y, []ir.Node{ifStmt}, true) // args: key, value, what to range over, body, new X per iteration
+		rang.Def = r.initDefn(rang, []*ir.Name{name})                         // mark X as declared by this loop (:=), not assigned (=)
+
+		// typecheck (IR-level, not types2) fills in internal types/flags on the new nodes
+		init := []ir.Node{
+			typecheck.Stmt(r.curfn, zero),
+			typecheck.Stmt(r.curfn, rang),
+		}
+		return ir.InitExpr(init, tmp) // run init first, then the value is tmp
+
 	case exprUnaryOp:
 		op := r.op()
 		pos := r.pos()

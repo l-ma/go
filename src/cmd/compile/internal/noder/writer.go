@@ -2053,6 +2053,19 @@ func (w *writer) expr(expr syntax.Expr) {
 		w.exprType(iface, expr.Type)
 		w.rtype(iface)
 
+	case *syntax.FromExpr:
+		// writer just writes out here is a from: its position, its type, its Y, its variable, its E, its A
+		//
+		w.Code(exprFrom)        // a from expression comes next
+		w.pos(expr)             // what position it's at
+		typ := w.p.typeOf(expr) // the type for the entire query (what we implemented in src/cmd/compile/internal/types2/from.go)
+		w.typ(typ)
+		w.expr(expr.Y)          // the data structure
+		w.assign(expr.X)        // the name in the from clause
+		w.expr(expr.E)          // the where expression
+		w.expr(expr.A)          // the select expression
+		w.rtype(sliceElem(typ)) //
+
 	case *syntax.Operation:
 		if expr.Y == nil {
 			w.Code(exprUnaryOp)
