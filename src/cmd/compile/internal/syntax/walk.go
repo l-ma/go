@@ -174,6 +174,9 @@ func (w walker) node(n Node) {
 		w.node(n.X)
 		w.node(n.Y)
 		w.node(n.E)
+		if n.OrderBy != nil {
+			w.node(n.OrderBy)
+		}
 		w.node(n.A)
 
 	// types
