@@ -992,6 +992,20 @@ func (p *parser) wantInQuery(word string) {
 	p.advance()
 }
 
+func (p *parser) orderBy(s *FromExpr) {
+	if p.tok == _Name && p.lit == "orderby" { // optional
+		p.next()                                     // consume "orderby"
+		s.OrderBy = p.expr()                         // consume and store the sort key
+		if p.tok == _Name && p.lit == "descending" { // ascending should be the default
+			p.next()
+			s.Desc = true
+		} else if p.tok == _Name && p.lit == "ascending" {
+			p.next()
+			s.Desc = false
+		}
+	}
+}
+
 // FromExpr = "from" Name "in" Expr "where" Expr "select" Expr
 func (p *parser) fromExpr(pos Pos) Expr {
 	if trace {
@@ -1007,6 +1021,7 @@ func (p *parser) fromExpr(pos Pos) Expr {
 	s.Y = p.expr()         // consume expresion for In
 	p.wantInQuery("where") // consume _Where
 	s.E = p.expr()         // consume expression for Where
+	p.orderBy(s)           // check for optional orderby statement
 	p.want(_Select)        // consume _Select (still a real keyword)
 	s.A = p.expr()         // consume expression for Select
 
