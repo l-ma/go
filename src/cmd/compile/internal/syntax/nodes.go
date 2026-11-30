@@ -242,10 +242,12 @@ type (
 	// FromExpr -> "from" Name "in" Expr "where" Expr "select" Expr
 	// FromExpr -> "from" X "in" Y "where" E "select" A
 	FromExpr struct {
-		X *Name // from X
-		Y Expr  // in Y
-		E Expr  // where E
-		A Expr  // select A
+		X       *Name // from X
+		Y       Expr  // in Y
+		E       Expr  // where E
+		OrderBy Expr  // optional orderby (nil if absent)
+		Desc    bool  // descending (we use descending because if the orderby doesn't specify desc or asc the bool stays false and it correctly means asc as the default instead of desc)
+		A       Expr  // select A
 		expr
 	}
 
