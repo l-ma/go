@@ -13,21 +13,59 @@ FromExpr = "from" Name "in" Expr "where" Expr "select" Expr
            "from" X    "in" Y    "where" E    "select" A
 ```
 
-The compiler handles source in stages, and each stage needs to know about the new
-expression:
+**Status: works end to end.** `go run my-tests/main.go` prints `0 2 4 6` (commit b8f67dd763).
+Next: optional `orderby` (`my-tests/two.go`, see TODO).
 
-1. **scanner**: text -> tokens (no changes needed, see below)
-2. **parser**: tokens -> syntax tree (AST)
-3. **type checker (types2)**: checks the AST and works out types
-4. **AST walker / noder**: converts the checked AST into the compiler's internal form (IR) ⏳ (current step)
-5. backend: generates code
+---
 
-Current error:
+## Overview: the whole pipeline
+
+The compiler handles source in stages. Each stage has a switch over "kinds of thing", and
+a new kind of expression needs a case in every switch it passes through. Every error we hit
+along the way was one of those switches reaching `default:` for `FromExpr`.
+
 ```
-my-tests/main.go:8:17: internal compiler error: unexpected expression: &{0x... 0x... ...} (*syntax.FromExpr)
+main.go (source text)
+   │
+   │  1. scanner          syntax/scanner.go       NO CHANGE: from/in/where stay ordinary names
+   ▼
+tokens  (_Name "from", _Name "num", _Name "in", ..., _Select, ...)
+   │
+   │  2. parser           syntax/parser.go        operand: _Name "from" + _Name -> fromExpr()
+   ▼
+syntax tree (AST)         syntax/nodes.go         FromExpr{X, Y, E, A}
+   │
+   │  3. type checker     types2/expr.go,         declare X in a new scope, check Y / E / A,
+   │                      types2/from.go          result type = []T
+   ▼
+typed syntax tree + types2.Info (types, Defs, Uses)
+   │
+   │  4. syntax walker    syntax/walk.go          visit FromExpr's children
+   │  5. noder writer     noder/writer.go         write exprFrom + pos, type, Y, X, E, A, rtype
+   ▼
+binary encoding           noder/codes.go          exprFrom = the code for "a query follows"
+   │
+   │  6. noder reader     noder/reader.go         read parts back, BUILD range / if / append IR
+   ▼
+IR (ir.Node)              ORANGE, OIF, OAS, OAPPEND (all existing node kinds)
+   │
+   │  7. rest of the compiler: IR typecheck, inlining, escape analysis, walk, SSA, codegen
+   │     NO CHANGE: they only see an ordinary loop
+   ▼
+machine code  ->  0 2 4 6
 ```
-from the `default` case in `noder/writer.go:1972`. The walker (`syntax/walk.go`) is fixed
-(commit 3016768364). Now the noder needs to know what a query compiles to (see section 6).
+
+| Stage | Error before the fix | Fix |
+|---|---|---|
+| scanner | (keywords broke std library, see section 1) | revert, use contextual keywords |
+| parser | `unexpected name num` / `expected select` | `operand` + `fromExpr` + `wantInQuery` (section 3) |
+| types2 | `unknown expression type *syntax.FromExpr` (`types2/expr.go:1296`) | `exprInternal` case + `check.fromExpr` (section 4) |
+| walker | `unknown node type *syntax.FromExpr` (`syntax/walk.go:312`) | `case *FromExpr` (section 5) |
+| writer | `unexpected expression: &{...} (*syntax.FromExpr)` (`noder/writer.go:1972`) | `exprFrom` code + writer case (section 6) |
+| reader | (would be `unhandled expression`, `reader.go:2208`) | reader case that builds the loop (section 6) |
+
+The split to remember: everything up to the writer works on the **syntax tree**. The reader
+builds a **second, separate tree** (the IR). The query's meaning is decided in the reader.
 
 ---
 
@@ -42,9 +80,13 @@ All paths are under `src/cmd/compile/internal/`.
 | `types2/expr.go` | `case *syntax.FromExpr` in `exprInternal` |
 | `types2/from.go` | new file: `check.fromExpr` |
 | `syntax/walk.go` | `case *FromExpr` so the tree walker visits its children |
+| `noder/codes.go` | new expression code `exprFrom` (end of the `codeExpr` list) |
+| `noder/writer.go` | `case *syntax.FromExpr` in `writer.expr` (~line 2056) |
+| `noder/reader.go` | `case exprFrom` in `reader.expr` (~line 2401): builds the loop |
 | `syntax/tokens.go`, `token_string.go`, `scanner.go` | changed, then reverted, so no net change (see "Keywords") |
 
-Also: `src/my-tests/main.go` (test program), `running-instructions.md` (how to build and run).
+Also: `src/my-tests/main.go` and `two.go` (test programs), `running-instructions.md` (how to
+build and run).
 
 ---
 
@@ -302,23 +344,17 @@ over IR. `syntax/walk.go` is just a tree visitor for the syntax tree.
 
 ---
 
-## 6. Noder: what a query compiles to ⏳ (in progress)
+## 6. Noder: `codes.go`, `writer.go`, `reader.go` (commit b8f67dd763)
 
-### Where the current error comes from
+### Where the error came from
 
 `noder/writer.go:1972`, the `default` case of `writer.expr`'s type switch:
 
-```go
-switch expr := expr.(type) {
-default:
-	w.p.unexpected("expression", expr)   // <- current error
-case *syntax.CompositeLit:
-	w.Code(exprCompLit)
-	w.compLit(expr)
-...
+```
+my-tests/main.go:8:17: internal compiler error: unexpected expression: &{0x... 0x... ...} (*syntax.FromExpr)
 ```
 
-Same pattern as the last errors: a switch over node types with no case for ours. The
+Same pattern as the earlier errors: a switch over node types with no case for ours. The
 `&{0x4641...}` is just the `FromExpr` struct's pointer fields printed.
 
 ### How the noder works
@@ -327,44 +363,195 @@ Same pattern as the last errors: a switch over node types with no case for ours.
 syntax tree + types ──writer.go──> compact binary encoding ──reader.go──> IR
 ```
 
+- **The writer records, the reader builds.** The writer doesn't decide anything. It just
+  writes down the parts of the query in a fixed order. The reader reads them back and
+  assembles the IR.
 - **`writer.go`** goes through the checked syntax tree and writes each expression as a code
-  from `codes.go` (`exprCompLit`, `exprFuncLit`, `exprBinaryOp`, ...) followed by its parts.
-- **`reader.go`** reads the codes back and builds IR nodes. Its matching switch is at
-  `reader.go:2208` (`panic("unhandled expression")` for unknown codes).
+  from `codes.go` followed by its parts.
+- **`reader.go`** reads the code, switches on it (`reader.go:2208`, `panic("unhandled
+  expression")` for unknown codes), and builds IR nodes.
 - The same encoding is used to save packages for importing and inlining, which is why there's
   a writer and a reader even inside one compile.
-- The reader must read things back in **exactly the order** the writer wrote them.
+- **The order is a contract.** The reader must read things back in exactly the order the
+  writer wrote them, or it interprets the wrong bytes ("locals table has desynced",
+  "unhandled expression", ...).
 
-### Plan: three changes
+### `codes.go`: why we needed a new code
 
-1. **`noder/codes.go`:** add `exprFrom` at the **end** of the `codeExpr` list (after
-   `exprRuntimeBuiltin`), so existing codes keep their numbers.
-2. **`noder/writer.go`:** `case *syntax.FromExpr:` writes `exprFrom`, then the parts:
-   position, result type, `Y`, the variable `X`, `E`, `A`.
-3. **`noder/reader.go`:** `case exprFrom:` reads the parts back and builds the meaning out of
-   IR nodes that already exist.
-
-### The meaning (built in the reader)
+The writer and reader only talk through a stream of numbers. The first thing written for
+every expression is a code saying what kind it is, and the reader switches on that code to
+know how to read the rest. Without its own code, the reader has no way to recognize a query.
+Reusing an existing code (e.g. `exprCall`) would make the reader interpret our parts as a
+function call's parts.
 
 ```go
-// from num in numbers where (num % 2) == 0 select num
-var tmp []int                    // typecheck.TempAt(...)          typecheck/dcl.go:31
-for _, num := range numbers {    // ir.NewRangeStmt(...)           ir/stmt.go:407
-	if (num % 2) == 0 {          // ir.NewIfStmt(...)              ir/stmt.go:272
-		tmp = append(tmp, num)   // ir.NewAssignStmt(tmp, append)  ir/stmt.go:97
+	exprReshape
+	exprRuntimeBuiltin // ...
+	exprFrom           // from X in Y where E select A
+)
+```
+
+- Codes are made with `iota`, so each one is just its position in the list. Adding at the
+  **end** gives `exprFrom` a new number and leaves all existing numbers alone.
+- `codes.go` has **several lists**, one per kind of thing: `codeStmt` (`stmtIf`, `stmtFor`,
+  ...), `codeExpr` (ours), `codeAssign`, `codeDecl`. They can reuse numbers (`stmtEnd`,
+  `exprConst`, `assignBlank` are all 0) because the reader always knows which kind it
+  expects: `r.stmt()` reads statement codes, `r.expr()` reads expression codes.
+- Lists are short because many forms share a code and write the details afterwards: both
+  kinds of `for` share `stmtFor` plus a bool (`writer.go:1603`), all binary operators share
+  `exprBinaryOp` plus `w.op(...)`, every constant is `exprConst`, and parentheses have no code
+  (removed by `syntax.Unparen`).
+- Our query needs no `stmtFor` / `stmtIf` in the encoding: the writer only writes `exprFrom`
+  and its parts, and the reader calls `ir.NewRangeStmt` / `ir.NewIfStmt` directly.
+
+### Writer: `case *syntax.FromExpr` in `writer.expr`
+
+```go
+case *syntax.FromExpr:
+	w.Code(exprFrom)          // a from expression comes next
+	w.pos(expr)               // where it is (main.go:8:17)
+	typ := w.p.typeOf(expr)   // the type types2 gave the whole query ([]T)
+	w.typ(typ)
+	w.expr(expr.Y)            // the data structure
+	w.assign(expr.X)          // declare X as a new local
+	w.expr(expr.E)            // the where expression
+	w.expr(expr.A)            // the select expression
+	w.rtype(sliceElem(typ))   // element type descriptor for append (reader sets it as app.RType)
+```
+
+- **`w.p.typeOf(expr)`** asks types2 for the type it recorded: the `x.typ_ = NewSlice(...)`
+  from `fromExpr` comes back here.
+- **`w.expr(...)`** writes a whole subexpression recursively (like `check.expr` in types2).
+- **`w.assign(expr.X)`** is the same helper range loops use for their variables
+  (`writer.go:1605`). It finds `X` in `info.Defs` (filled in by our `check.declare`), writes
+  `assignDef` + name + type, and calls `addLocal`, which gives X a **slot number** in the
+  function's table of locals.
+- **`w.rtype(...)`** is runtime type info `append` needs. Normal `append` calls write it
+  too (`writer.go:2171`).
+- The top of `writer.expr` already writes an `exprReshape` code + type before reaching our
+  case. The reader handles that by itself before reaching ours.
+
+**Why X must be written before E and A (required):** when `w.expr(expr.E)` reaches `num`,
+it doesn't write the name. It writes "local #3", looked up in the slot table (`useLocal`,
+`writer.go:1314`). If `E` were written before `w.assign(X)`, `num` wouldn't be in the table
+yet, and the writer would treat it as a variable captured from outside the function (the
+`closureVars` branch). Same idea as step 2 of type checking.
+
+**Why Y is written before X (a choice, not required):** types2 already guarantees Y can't
+refer to the new X. `writer.forStmt` actually writes the loop variables *first*
+(`writer.go:1605-1606`). We keep Y first because it matches the source order and the runtime
+order (Y is evaluated once, before the loop).
+
+### Reader: `case exprFrom` in `reader.expr`
+
+The reader and writer build a second, separate tree, the IR, from scratch using the AST, one
+node at a time, by calling constructors.
+
+**First half: read the parts back, in the writer's order.** Each line pairs with one writer
+line:
+
+```go
+pos := r.pos()            // w.pos(expr)
+typ := r.typ()            // w.typ(typ)            -> []T
+y := r.expr()             // w.expr(expr.Y)
+x, _ := r.assign()        // w.assign(expr.X)      -> X, a new local in slot #N
+name := x.(*ir.Name)
+cond := r.expr()          // w.expr(expr.E)        ("local #N" -> the same X)
+sel := r.expr()           // w.expr(expr.A)
+rtype := r.rtype(pos)     // w.rtype(...)
+```
+
+`r.assign()` is the reader side of `w.assign`: it creates X as a real local
+(`r.curfn.NewLocal`, `reader.go:1910`) and puts it in the slot table, so when `r.expr()` reads
+"local #N" inside E and A it finds the same variable.
+
+**Second half: build the loop.** The query becomes:
+
+```go
+tmp := []T(nil)
+for _, X := range Y {
+	if E {
+		tmp = append(tmp, A)
 	}
 }
 // value of the expression: tmp
 ```
 
-- **`ir.InitExpr(init, expr)`** (`ir/node.go:522`) attaches statements to an expression. It's
-  how an expression can contain a loop: the loop goes in `init`, and `tmp` is the value.
-- Because the result uses only ordinary loops, `if`s and `append`s, nothing after the noder
-  needs to know queries exist, so **no new `Op` in `ir/node.go`**.
-- The trickiest part is `X`: it must be declared as a local in the writer and created in the
-  reader, like range loop variables. Model: `writer.forStmt` (`writer.go:1599`) and
-  `reader.forStmt` (`reader.go:1926`), which use `openScope`, `assignList`, `initDefn`.
-- Start with `codes.go` + the writer case, since the reader has to match the writer's order.
+Nodes are built **from the inside out**, because each node needs its children to exist first
+(the `if` needs the append statement, the loop needs the `if`):
+
+```go
+// the result slice: a hidden local of the query's type, set to its zero value (nil slice)
+tmp := r.temp(pos, typ)                                            // typecheck.TempAt, reader.go:3166
+zero := ir.NewAssignStmt(pos, tmp, nil)                            // nil RHS = "zero it" (walk/range.go:90)
+
+// innermost statement: tmp = append(tmp, A)
+app := ir.NewCallExpr(pos, ir.OAPPEND, nil, []ir.Node{tmp, sel}) // nil = no function value, it's a builtin
+app.RType = rtype                                                  // element type, used if append has to grow the slice
+appendStmt := ir.NewAssignStmt(pos, tmp, app)                      // assign the result back to tmp
+
+// only append when the where condition holds: if E { appendStmt }
+ifStmt := ir.NewIfStmt(pos, cond, []ir.Node{appendStmt}, nil)     // condition, then-body, else-body (none)
+
+// loop over Y with X as the loop variable: for _, X := range Y { ifStmt }
+blank := typecheck.AssignExpr(r.curfn, ir.BlankNode)                    // "_" for the index (reader.go:1905)
+rang := ir.NewRangeStmt(pos, blank, name, y, []ir.Node{ifStmt}, true) // key, value, range over, body, new X per iteration (Go 1.22)
+rang.Def = r.initDefn(rang, []*ir.Name{name})                         // X is declared by this loop (:=), like reader.forStmt
+
+// IR-level typecheck (NOT types2): fills in internal types/flags on the new nodes.
+// Typechecking rang also covers everything inside it.
+init := []ir.Node{
+	typecheck.Stmt(r.curfn, zero),
+	typecheck.Stmt(r.curfn, rang),
+}
+
+// an expression can't contain statements directly, so attach them as an "init" list:
+// run init first, then the expression's value is tmp
+return ir.InitExpr(init, tmp)                                      // ir/node.go:522
+```
+
+- **`typecheck` is not types2.** It's a much lighter pass over IR nodes that sets their types
+  and internal flags. Real type errors were already caught in types2. Every node the reader
+  builds must go through it, or `reader.expr` fails with "missed typecheck" (`reader.go:2209`).
+- **`OAPPEND`** is the IR's built-in append, the same op `typecheck.Call` produces for a normal
+  `append(...)` call (`reader.go:2493`).
+
+### Where the loop comes from
+
+**We don't change the syntax tree at all.** After the noder, the syntax tree still contains
+our `FromExpr`, untouched. The reader builds the IR from scratch for *everything*: for a
+`for` loop the user typed, `reader.forStmt` calls `ir.NewRangeStmt` (`reader.go:1933`). For a
+query there's no loop in the source, but nothing stops the reader from calling
+`ir.NewRangeStmt` anyway: it creates a loop the user never wrote. The IR has no node for
+"query", so the query is expressed with nodes it does have (like translating a word that
+doesn't exist in another language into a phrase: "loop, test, append").
+
+```
+Syntax tree (unchanged)            IR tree (built by the reader)
+
+FromExpr                           OCONVNOP              <- from ir.InitExpr
+├─ X: num                          ├─ init:
+├─ Y: numbers                      │  ├─ OAS  tmp = nil   (zero)
+├─ E: (num % 2) == 0               │  └─ ORANGE  _, num := range numbers   (rang)
+└─ A: num                          │     └─ body:
+                                   │        └─ OIF  (num % 2) == 0         (ifStmt)
+                                   │           └─ body:
+                                   │              └─ OAS  tmp = OAPPEND(tmp, num)   (appendStmt / app)
+                                   └─ value: tmp
+```
+
+The leaves (`numbers`, `(num % 2) == 0`, `num`) aren't new: they're `y`, `cond`, `sel`, which
+`r.expr()` already turned into IR in the first half. The second half adds the boxes around
+them. Because the result only uses ordinary loops, `if`s and `append`s, nothing after the
+reader needs to know queries exist, so **no new `Op` in `ir/node.go`**.
+
+### Caveats
+
+- Debug-info scopes are left out. Range loops also call `openScope`/`closeScope` on both
+  sides, but that only affects which variables a debugger shows where. If added, add them to
+  the writer and reader together, in the same position.
+- A query at package level (`var q = from ...` outside a function) won't work: the reader
+  needs `r.curfn` for the temp and X.
 
 ### Alternative (not chosen): rewrite the syntax tree
 
@@ -374,16 +561,34 @@ there instead. The catch is that every new syntax node needs its type info recor
 because `types2` has already run. The writer/reader approach is the usual way expressions get
 added and keeps everything in the noder.
 
+### Result
+
+`go run my-tests/main.go` prints `0 2 4 6`. (The `%` zsh showed after it just meant the
+output didn't end with a newline. Add `fmt.Println()` after the loop to get rid of it.)
+
 ---
 
 ## Next steps / TODO
 
 - [x] **`syntax/walk.go`:** add a case so the tree walker can visit `FromExpr`'s children
       (commit 3016768364).
-- [ ] **noder:** `codes.go` (`exprFrom`), `writer.go` case, `reader.go` case that builds the
-      range / if / append loop (section 6).
+- [x] **noder:** `codes.go` (`exprFrom`), `writer.go` case, `reader.go` case that builds the
+      range / if / append loop (commit b8f67dd763).
+- [ ] **Optional `where`** (optional in C#): same "check if present" pattern as `orderby`,
+      nil `E` when absent, only build the `if` when present. Good warm-up.
+- [ ] **Optional `orderby X [ascending|descending]`** (`my-tests/two.go`, expected output
+      `93 90 82 82`). Touches every stage again:
+      - parser: optional contextual keywords `orderby`, `ascending`, `descending`
+      - AST: `OrderBy Expr` (nil if absent), `Desc bool`
+      - walker: visit `OrderBy` if non-nil
+      - types2: check `OrderBy` inside the scope; require `allOrdered` (`types2/predicates.go:48`)
+      - writer/reader: `w.optExpr` / `r.optExpr`, plus `w.Bool(Desc)` / `r.Bool()`
+      - reader (the big part): one loop becomes three passes: filter (saving items + keys),
+        stable sort by keys (hand-built insertion sort in IR), then project with `select`
 - [ ] `syntax/printer.go`: add a case so the AST can be printed (debug output).
 - [ ] `syntax/positions.go` `EndPos`: add `case *FromExpr: m = n.A`, so the scope's recorded
       end is correct. Not required, since lookup doesn't use it.
 - [ ] Cleanup in `from.go`: drop `(isFuncInst bool)` and fix the doc comment ("range
-      statement" -> "query expression", and use `//` on the blank lines).
+      statement" -> "query expression").
+- [ ] More tests: non-bool `where`, `select num * 10`, query inside another function, `from`
+      as an ordinary variable name.
