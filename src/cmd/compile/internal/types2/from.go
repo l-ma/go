@@ -47,6 +47,16 @@ func (check *Checker) fromExpr(x *operand, e *syntax.FromExpr) (isFuncInst bool)
 		check.error(e.E, InvalidCond, "non-boolean condition in where clause")
 	}
 
+	if e.OrderBy != nil {
+		var key operand                               // create a "blank form" for the type checker with meta info about the expression (what kind it is, type, value, which builtin, etc)
+		check.expr(nil, &key, e.OrderBy)              // the blank form is then filled in by the actual call to check.expr (args: the type we expect if any (here it's no expected type, so nil), the form to fill in, the expression to check)
+		check.assignment(&key, nil, "orderby clause") // turns an untyped constant like orderby 1 into an int (like select)
+		// isValid() just checks for problem in the expression itself (an undefined name, a bad operator, etc)
+		if key.isValid() && !allOrdered(key.typ()) {
+			check.errorf(&key, UndefinedOp, "cannot order by %s (type %s does not support <)", &key, key.typ())
+		}
+	}
+
 	// check A and make the whole query a slice of A's type
 	// (in our first example: A is "num", an int, so the query is []int)
 	var a operand
