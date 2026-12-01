@@ -20,10 +20,41 @@ and `which stringer` (should be `/Users/laramarinov/go/bin/stringer`).
 cd src
 go install cmd/compile
 go run my-tests/main.go
+go run my-tests/two/two.go
 ```
 
 `go install cmd/compile` builds the new compiler using the one already in
 `pkg/tool/darwin_arm64/compile`, so that one has to be working (see step 3).
+
+Each program in `my-tests/` must be in its own folder (or be the only file with
+`func main`), otherwise building the folder fails with `main redeclared`. That also
+breaks the test runner below, which lists every package under `src/`.
+
+## 2b. Run the test suite
+
+The tests are in `test/linq/`. They use the Go repo's own test runner
+(`cmd/internal/testdir`), which compiles each file with the installed compiler, so
+run `go install cmd/compile` first.
+
+```
+cd src
+go install cmd/compile
+go test cmd/internal/testdir -run='Test/linq/'          # all query tests
+go test cmd/internal/testdir -run='Test/linq/' -v       # list each test with PASS/FAIL
+go test cmd/internal/testdir -run='Test/linq/orderby'   # just one file
+```
+
+Two kinds of tests, chosen by the first line of the file:
+
+- `// run`: compiles and runs the program.
+- `// errorcheck`: the file must NOT compile. Every line with `// ERROR "regexp"`
+  must get a compiler error matching the regexp, and there must be no other errors.
+
+To add a test: create `test/linq/name.go` with `// run` or `// errorcheck` on line 1.
+For `// run`, copy the `check` helper from an existing test (test files can't share
+code) and call it for each case.
+`test/linq` is registered in the `dirs` list in
+`src/cmd/internal/testdir/testdir_test.go`.
 
 ## 3. Full rebuild with make.bash
 
