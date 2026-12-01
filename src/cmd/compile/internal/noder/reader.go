@@ -2201,6 +2201,73 @@ func (r *reader) initDefn(defn ir.InitNode, names []*ir.Name) bool {
 	return true
 }
 
+// @@@ Helpers
+
+// sortByKeys builds the IR for a stable insertion sort of keys, moving the elements of vals
+// the same way, so vals[k] stays paired with keys[k]:
+//
+//	for i := 1; i < len(keys); i++ {
+//		for j := i; j > 0 && keys[j] < keys[j-1]; j-- {   // desc: keys[j-1] < keys[j]
+//	    	keys[j], keys[j-1] = keys[j-1], keys[j]
+//	    	vals[j], vals[j-1] = vals[j-1], vals[j]
+//		}
+//	}
+//
+// keys and vals must be slices of the same length, and keys' element type must support <
+// It returns the (not yet typechecked) outer loop
+func (r *reader) sortByKeys(pos src.XPos, keys, vals *ir.Name, desc bool) ir.Node {
+	// helpers (they return a new node on every call)
+	intLit := func(v int64) ir.Node { // an int constant, e.g. 0 or 1
+		return ir.NewBasicLit(pos, types.Types[types.TINT], constant.MakeInt64(v))
+	}
+	minus1 := func(n ir.Node) ir.Node { // n - 1
+		return ir.NewBinaryExpr(pos, ir.OSUB, n, intLit(1))
+	}
+	index := func(s, k ir.Node) ir.Node { // s[k]
+		return ir.NewIndexExpr(pos, s, k)
+	}
+
+	i := r.temp(pos, types.Types[types.TINT]) // hidden loop counter for the outer loop
+	j := r.temp(pos, types.Types[types.TINT]) // hidden loop counter for the inner loop
+
+	// innermost statements: keys[j], keys[j-1] = keys[j-1], keys[j]
+	//                       vals[j], vals[j-1] = vals[j-1], vals[j]
+	swap := func(s ir.Node) ir.Node { // swap elements j and j-1 of slice s
+		return ir.NewAssignListStmt(pos, ir.OAS2,
+			[]ir.Node{index(s, j), index(s, minus1(j))}, // left side:  s[j], s[j-1]
+			[]ir.Node{index(s, minus1(j)), index(s, j)}) // right side: s[j-1], s[j]
+	}
+
+	// keys[j] < keys[j-1]   (descending: keys[j-1] < keys[j])
+	var outOfOrder ir.Node
+	if desc {
+		outOfOrder = ir.NewBinaryExpr(pos, ir.OLT, index(keys, minus1(j)), index(keys, j))
+	} else {
+		outOfOrder = ir.NewBinaryExpr(pos, ir.OLT, index(keys, j), index(keys, minus1(j)))
+	}
+
+	// for j := i; j > 0 && <outOfOrder>; j-- { <swap keys>; <swap vals> }
+	// slides row i left until it's in order
+	innerCond := ir.NewLogicalExpr(pos, ir.OANDAND, // j > 0 && <outOfOrder>
+		ir.NewBinaryExpr(pos, ir.OGT, j, intLit(0)),
+		outOfOrder)
+	inner := ir.NewForStmt(pos,
+		ir.NewAssignStmt(pos, j, i), // init:      j = i
+		innerCond,                   // condition: j > 0 && <outOfOrder>
+		ir.NewAssignOpStmt(pos, ir.OSUB, j, intLit(1)), // post:      j -= 1 (j--)
+		[]ir.Node{swap(keys), swap(vals)},              // body:      swap the row in both slices
+		false)                                          // no fresh j per iteration needed
+
+	// for i := 1; i < len(keys); i++ { <inner> }
+	// takes each row in turn, starting with the second
+	return ir.NewForStmt(pos,
+		ir.NewAssignStmt(pos, i, intLit(1)),                                   // init:      i = 1
+		ir.NewBinaryExpr(pos, ir.OLT, i, ir.NewUnaryExpr(pos, ir.OLEN, keys)), // condition: i < len(keys)
+		ir.NewAssignOpStmt(pos, ir.OADD, i, intLit(1)),                        // post:      i += 1 (i++)
+		[]ir.Node{inner}, // body:      the inner loop
+		false)            // no fresh i per iteration needed
+}
+
 // @@@ Expressions
 
 // expr reads and returns a typechecked expression.
@@ -2406,42 +2473,93 @@ func (r *reader) expr() (res ir.Node) {
 		y := r.expr()      // w.expr(expr.Y)
 		x, _ := r.assign() // w.assign(expr.X)
 		name := x.(*ir.Name)
-		cond := r.expr()      // w.expr(expr.E)
-		sel := r.expr()       // w.expr(expr.A)
-		rtype := r.rtype(pos) // w.rtype(...)
+		cond := r.expr()       // w.expr(expr.E)
+		orderBy := r.optExpr() // w.optExpr(expr.OrderBy): nil if there's no orderby
+		desc := r.Bool()       //  w.Bool(expr.Desc)
+		sel := r.expr()        // w.expr(expr.A)
+		rtype := r.rtype(pos)  // w.rtype(...)
+		var keyRType ir.Node
+		if orderBy != nil {
+			keyRType = r.rtype(pos) // w.rtype(w.p.typeOf(expr.OrderBy)), only written if there's an orderby
+		}
 
 		// second part: build the IR for the query out of existing node kinds
-		// the query becomes:
+		// the query becomes (lines marked [orderby] only exist if there's an orderby clause):
 		//
 		//      tmp := []T(nil)
+		//      keys := []K(nil)                                      [orderby]
 		//      for _, X := range Y {
 		//      	if E {
 		//      		tmp = append(tmp, A)
-		//      	}
+		//         		keys = append(keys, OrderBy)                  [orderby]
+		//          }
 		//      }
+		//      <sort keys, moving tmp's elements along>              [orderby] (built by r.sortByKeys)
 		//      // value of the expression: tmp
 		//
+		// keys and tmp are two columns from one table: keys[k] is the sort key of tmp[k].
+		// the sort is a stable insertion sort (ascending, or descending if desc) that swaps
+		// whole rows, so each result stays next to its key. sortByKeys builds the loops.
+		//
 		// nodes are built from the inside out, because each node needs its children to exist first.
+
+		// tmp := []T(nil)
 		tmp := r.temp(pos, typ)                 // create a hidden variable tmp
 		zero := ir.NewAssignStmt(pos, tmp, nil) // set the value of tmp to its zero (e.g., nil for a slice)
+
+		// keys := []K(nil)
+		var keys *ir.Name
+		var zeroKeys ir.Node
+		if orderBy != nil {
+			keys = r.temp(pos, types.NewSlice(orderBy.Type())) // hidden []K, where K is the type of the orderby expression
+			zeroKeys = ir.NewAssignStmt(pos, keys, nil)        // set keys to its zero (nil slice)
+		}
 
 		// innermost statement: tmp = append(tmp, A)
 		app := ir.NewCallExpr(pos, ir.OAPPEND, nil, []ir.Node{tmp, sel}) // the call append(tmp, A)
 		app.RType = rtype                                                // element type descriptor, used by the runtime if append has to grow the slices
 		appendStmt := ir.NewAssignStmt(pos, tmp, app)                    // assign the result back to tmp
 
+		ifBody := []ir.Node{appendStmt}
+
+		// keys = append(keys, OrderBy) [orderby]
+		if orderBy != nil {
+			keyApp := ir.NewCallExpr(pos, ir.OAPPEND, nil, []ir.Node{keys, orderBy}) // the call append(keys, OrderBy)
+			keyApp.RType = keyRType                                                  // element type descriptor for the key type
+			ifBody = append(ifBody, ir.NewAssignStmt(pos, keys, keyApp))             // assign the result back to keys
+		}
+
 		// only append when the where condition holds: if E { <appendStmt> }
-		ifStmt := ir.NewIfStmt(pos, cond, []ir.Node{appendStmt}, nil) // args: condition, then-body, else-body (none)
+		ifStmt := ir.NewIfStmt(pos, cond, ifBody, nil) // args: condition, then-body, else-body (none)
 
 		// loop over Y, declaring X as the loop variable: for _, X := range Y { <ifStmt> }
 		blank := typecheck.AssignExpr(r.curfn, ir.BlankNode)                  // "_" for the index, which we don't use
 		rang := ir.NewRangeStmt(pos, blank, name, y, []ir.Node{ifStmt}, true) // args: key, value, what to range over, body, new X per iteration
 		rang.Def = r.initDefn(rang, []*ir.Name{name})                         // mark X as declared by this loop (:=), not assigned (=)
 
+		// sort keys, moving tmp's elements along [orderby]
+		var sortLoop ir.Node
+		if orderBy != nil {
+			sortLoop = r.sortByKeys(pos, keys, tmp, desc) // stable insertion sort of keys, moving tmp's elements along
+		}
+
 		// typecheck (IR-level, not types2) fills in internal types/flags on the new nodes
-		init := []ir.Node{
-			typecheck.Stmt(r.curfn, zero),
-			typecheck.Stmt(r.curfn, rang),
+		// the order of init is the order things run (zero the slices, fill them, sort)
+		// init
+		// ├─ tmp = nil                          <- typecheck.Stmt(zero)
+		// ├─ keys = nil                         <- typecheck.Stmt(zeroKeys)
+		// ├─ for _, X := range Y { ... }        <- typecheck.Stmt(rang)
+		// │    └─ if E { tmp = append(...); keys = append(...) }    (checked as part of rang)
+		// └─ for i := 1; ... { ... }            <- typecheck.Stmt(sortLoop)
+		// 	└─ for j := i; ... { swaps }                         (checked as part of sortLoop)
+		// 		└─ keys[j], keys[j-1] = ...                     (checked as part of sortLoop)
+		init := []ir.Node{typecheck.Stmt(r.curfn, zero)} // tmp := []T(nil)
+		if orderBy != nil {
+			init = append(init, typecheck.Stmt(r.curfn, zeroKeys)) // keys := []K(nil)
+		}
+		init = append(init, typecheck.Stmt(r.curfn, rang)) // for _, X := range Y { ... }
+		if orderBy != nil {
+			init = append(init, typecheck.Stmt(r.curfn, sortLoop)) // <sort keys, moving tmp's elements along>
 		}
 		return ir.InitExpr(init, tmp) // run init first, then the value is tmp
 
