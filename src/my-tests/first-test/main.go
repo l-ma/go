@@ -10,4 +10,5 @@ func main() {
 	for _, num := range numQuery {
 		fmt.Printf("%d ", num)
 	}
+	fmt.Println()
 }
