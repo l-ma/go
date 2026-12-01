@@ -1,0 +1,21 @@
+// errorcheck
+
+// test the type checker's errors for queries
+
+package main
+
+type person struct{ name string }
+
+func main() {
+	xs := []int{1, 2, 3}
+	people := []person{{"Ann"}}
+
+	_ = from x in 5 where true select x          // ERROR "cannot query over"
+	_ = from x in xs where x select x            // ERROR "non-boolean condition in where clause"
+	_ = from x in xs where true orderby x > 1 select x  // ERROR "cannot order by"
+	_ = from p in people where true orderby p select p  // ERROR "cannot order by"
+	_ = from x in xs where y > 0 select x        // ERROR "undefined: y"
+
+	_ = from x in xs where true select x
+	_ = x // ERROR "undefined: x"
+}
