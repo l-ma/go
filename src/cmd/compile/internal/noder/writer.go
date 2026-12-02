@@ -2062,7 +2062,7 @@ func (w *writer) expr(expr syntax.Expr) {
 		w.typ(typ)
 		w.expr(expr.Y)          // the data structure
 		w.assign(expr.X)        // the name in the from clause
-		w.expr(expr.E)          // the where expression
+		w.optExpr(expr.E)       // the optional where expression
 		w.optExpr(expr.OrderBy) // the optional orderby key (a bool for "present?", then the expression)
 		w.Bool(expr.Desc)       // the orderby direction (ignored if there's no orderby)
 		w.expr(expr.A)          // the select expression

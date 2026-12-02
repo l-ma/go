@@ -173,7 +173,9 @@ func (w walker) node(n Node) {
 	case *FromExpr:
 		w.node(n.X)
 		w.node(n.Y)
-		w.node(n.E)
+		if n.E != nil {
+			w.node(n.E)
+		}
 		if n.OrderBy != nil {
 			w.node(n.OrderBy)
 		}

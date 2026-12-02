@@ -2473,7 +2473,7 @@ func (r *reader) expr() (res ir.Node) {
 		y := r.expr()      // w.expr(expr.Y)
 		x, _ := r.assign() // w.assign(expr.X)
 		name := x.(*ir.Name)
-		cond := r.expr()       // w.expr(expr.E)
+		cond := r.optExpr()    // w.expr(expr.E) -- nil if there's no where
 		orderBy := r.optExpr() // w.optExpr(expr.OrderBy) -- nil if there's no orderby
 		desc := r.Bool()       //  w.Bool(expr.Desc)
 		sel := r.expr()        // w.expr(expr.A)
@@ -2532,7 +2532,12 @@ func (r *reader) expr() (res ir.Node) {
 		}
 
 		// only append when the where condition holds: if E { <appendStmt> }
-		ifStmt := ir.NewIfStmt(pos, cond, ifBody, nil) // args: condition, then-body, else-body (none)
+		var ifStmt ir.Node
+		if cond != nil {
+			ifStmt = ir.NewIfStmt(pos, cond, ifBody, nil) // args: condition, then-body, else-body (none)
+		} else {
+			ifStmt = ir.NewIfStmt(pos, ir.NewBasicLit(pos, types.Types[types.TBOOL], constant.MakeBool(true)), ifBody, nil)
+		}
 
 		// loop over Y, declaring X as the loop variable: for _, X := range Y { <ifStmt> }
 		blank := typecheck.AssignExpr(r.curfn, ir.BlankNode)                  // "_" for the index, which we don't use
