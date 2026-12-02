@@ -2066,6 +2066,7 @@ func (w *writer) expr(expr syntax.Expr) {
 		w.optExpr(expr.OrderBy) // the optional orderby key (a bool for "present?", then the expression)
 		w.Bool(expr.Desc)       // the orderby direction (ignored if there's no orderby)
 		w.expr(expr.A)          // the select expression
+		w.optExpr(expr.N)       // the optional limit value n
 		w.rtype(sliceElem(typ)) // element type descriptor for tmp's append
 		if expr.OrderBy != nil {
 			w.rtype(w.p.typeOf(expr.OrderBy)) // element type descripter for key's append

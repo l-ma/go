@@ -2474,9 +2474,10 @@ func (r *reader) expr() (res ir.Node) {
 		x, _ := r.assign() // w.assign(expr.X)
 		name := x.(*ir.Name)
 		cond := r.expr()       // w.expr(expr.E)
-		orderBy := r.optExpr() // w.optExpr(expr.OrderBy): nil if there's no orderby
+		orderBy := r.optExpr() // w.optExpr(expr.OrderBy) -- nil if there's no orderby
 		desc := r.Bool()       //  w.Bool(expr.Desc)
 		sel := r.expr()        // w.expr(expr.A)
+		n := r.optExpr()       // w.optExpr(expr.N) -- nil if there's no limit
 		rtype := r.rtype(pos)  // w.rtype(...)
 		var keyRType ir.Node
 		if orderBy != nil {
@@ -2495,6 +2496,7 @@ func (r *reader) expr() (res ir.Node) {
 		//          }
 		//      }
 		//      <sort keys, moving tmp's elements along>              [orderby] (built by r.sortByKeys)
+		// 		<take only the limited size of tmp requested>		  [limit]
 		//      // value of the expression: tmp
 		//
 		// keys and tmp are two columns from one table: keys[k] is the sort key of tmp[k].
@@ -2522,7 +2524,7 @@ func (r *reader) expr() (res ir.Node) {
 
 		ifBody := []ir.Node{appendStmt}
 
-		// keys = append(keys, OrderBy) [orderby]
+		// keys = append(keys, OrderBy)								[orderby]
 		if orderBy != nil {
 			keyApp := ir.NewCallExpr(pos, ir.OAPPEND, nil, []ir.Node{keys, orderBy}) // the call append(keys, OrderBy)
 			keyApp.RType = keyRType                                                  // element type descriptor for the key type
@@ -2537,10 +2539,32 @@ func (r *reader) expr() (res ir.Node) {
 		rang := ir.NewRangeStmt(pos, blank, name, y, []ir.Node{ifStmt}, true) // args: key, value, what to range over, body, new X per iteration
 		rang.Def = r.initDefn(rang, []*ir.Name{name})                         // mark X as declared by this loop (:=), not assigned (=)
 
-		// sort keys, moving tmp's elements along [orderby]
+		// sort keys, moving tmp's elements along					[orderby]
 		var sortLoop ir.Node
 		if orderBy != nil {
 			sortLoop = r.sortByKeys(pos, keys, tmp, desc) // stable insertion sort of keys, moving tmp's elements along
+		}
+
+		// take only the limited size of tmp requested				[limit]
+		// if n != nil  {
+		//     lim := int(N)
+		//     if lim < len(tmp) {
+		//         tmp = tmp[:lim]
+		//     }
+		// }
+		var setLim, limitIfStmt ir.Node
+		if n != nil {
+			// lim := int(N)
+			lim := r.temp(pos, types.Types[types.TINT])                                              // create hidden variable lim
+			setLim = ir.NewAssignStmt(pos, lim, typecheck.Conv(r.curfn, n, types.Types[types.TINT])) // set limit to int(N)
+
+			// tmp = tmp[:lim]
+			limitSlice := ir.NewSliceExpr(pos, ir.OSLICE, tmp, nil, lim, nil)
+			cut := ir.NewAssignStmt(pos, tmp, limitSlice)
+
+			// if lim < len(tmp) { cut }
+			ifCond := ir.NewBinaryExpr(pos, ir.OLT, lim, ir.NewUnaryExpr(pos, ir.OLEN, tmp))
+			limitIfStmt = ir.NewIfStmt(pos, ifCond, []ir.Node{cut}, nil)
 		}
 
 		// typecheck (IR-level, not types2) fills in internal types/flags on the new nodes
@@ -2560,6 +2584,10 @@ func (r *reader) expr() (res ir.Node) {
 		init = append(init, typecheck.Stmt(r.curfn, rang)) // for _, X := range Y { ... }
 		if orderBy != nil {
 			init = append(init, typecheck.Stmt(r.curfn, sortLoop)) // <sort keys, moving tmp's elements along>
+		}
+		if n != nil {
+			init = append(init, typecheck.Stmt(r.curfn, setLim))      // lim := int(N)
+			init = append(init, typecheck.Stmt(r.curfn, limitIfStmt)) // if lim < len(tmp) { tmp = tmp[:lim] }
 		}
 		return ir.InitExpr(init, tmp) // run init first, then the value is tmp
 
