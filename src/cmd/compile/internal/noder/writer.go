@@ -2055,11 +2055,11 @@ func (w *writer) expr(expr syntax.Expr) {
 
 	case *syntax.FromExpr:
 		// writer just writes out here is a from: its position, its type, its Y, its variable, its E, its A
-		//
-		w.Code(exprFrom)        // a from expression comes next
-		w.pos(expr)             // what position it's at
-		typ := w.p.typeOf(expr) // the type for the entire query (what we implemented in src/cmd/compile/internal/types2/from.go)
-		w.typ(typ)
+		w.Code(exprFrom)                              // a from expression comes next
+		w.pos(expr)                                   // what position it's at
+		elemTyp := types2.Default(w.p.typeOf(expr.A)) // T = type of A (Default: untyped -> typed, as a safety net)
+		w.typ(types2.NewSlice(elemTyp))               // tmp's type []T (same as the query's type, except for count)
+
 		w.expr(expr.Y)          // the data structure
 		w.assign(expr.X)        // the name in the from clause
 		w.optExpr(expr.E)       // the optional where expression
@@ -2067,7 +2067,9 @@ func (w *writer) expr(expr syntax.Expr) {
 		w.Bool(expr.Desc)       // the orderby direction (ignored if there's no orderby)
 		w.expr(expr.A)          // the select expression
 		w.optExpr(expr.N)       // the optional limit value n
-		w.rtype(sliceElem(typ)) // element type descriptor for tmp's append
+		w.Bool(expr.Count)      // the optional count (true if the count keyword was there, otherwise false)
+
+		w.rtype(elemTyp) // element type descriptor for tmp's append
 		if expr.OrderBy != nil {
 			w.rtype(w.p.typeOf(expr.OrderBy)) // element type descripter for key's append
 		}

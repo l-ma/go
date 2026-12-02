@@ -2469,16 +2469,17 @@ func (r *reader) expr() (res ir.Node) {
 		// first part: read the parts of the query in the order that the writer wrote them
 		// order must be the same between writer and reader
 		pos := r.pos()     // w.pos(expr)
-		typ := r.typ()     // w.typ(typ)
+		typ := r.typ()     // tmp's type []T (w.typ(types2.NewSlice(elemTyp)))
 		y := r.expr()      // w.expr(expr.Y)
 		x, _ := r.assign() // w.assign(expr.X)
 		name := x.(*ir.Name)
-		cond := r.optExpr()    // w.expr(expr.E) -- nil if there's no where
-		orderBy := r.optExpr() // w.optExpr(expr.OrderBy) -- nil if there's no orderby
-		desc := r.Bool()       //  w.Bool(expr.Desc)
-		sel := r.expr()        // w.expr(expr.A)
-		n := r.optExpr()       // w.optExpr(expr.N) -- nil if there's no limit
-		rtype := r.rtype(pos)  // w.rtype(...)
+		cond := r.optExpr()     // w.expr(expr.E) -- nil if there's no where
+		orderBy := r.optExpr()  // w.optExpr(expr.OrderBy) -- nil if there's no orderby
+		desc := r.Bool()        //  w.Bool(expr.Desc)
+		sel := r.expr()         // w.expr(expr.A)
+		n := r.optExpr()        // w.optExpr(expr.N) -- nil if there's no limit
+		shouldCount := r.Bool() // w.Bool(expr.Count)
+		rtype := r.rtype(pos)   // w.rtype(...)
 		var keyRType ir.Node
 		if orderBy != nil {
 			keyRType = r.rtype(pos) // w.rtype(w.p.typeOf(expr.OrderBy)), only written if there's an orderby
@@ -2594,6 +2595,11 @@ func (r *reader) expr() (res ir.Node) {
 			init = append(init, typecheck.Stmt(r.curfn, setLim))      // lim := int(N)
 			init = append(init, typecheck.Stmt(r.curfn, limitIfStmt)) // if lim < len(tmp) { tmp = tmp[:lim] }
 		}
+
+		if shouldCount {
+			return ir.InitExpr(init, typecheck.Expr(r.curfn, ir.NewUnaryExpr(pos, ir.OLEN, tmp))) // len(tmp), type int
+		}
+
 		return ir.InitExpr(init, tmp) // run init first, then the value is tmp
 
 	case exprUnaryOp:

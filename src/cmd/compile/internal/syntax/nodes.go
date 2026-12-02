@@ -249,6 +249,7 @@ type (
 		Desc    bool  // descending (we use descending because if the orderby doesn't specify desc or asc the bool stays false and it correctly means asc as the default instead of desc)
 		A       Expr  // select A
 		N       Expr  // limit N
+		Count   bool  // optional count
 		expr
 	}
 

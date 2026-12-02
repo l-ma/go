@@ -1020,6 +1020,13 @@ func (p *parser) limit(s *FromExpr) {
 	}
 }
 
+func (p *parser) count(s *FromExpr) {
+	if p.tok == _Name && p.lit == "count" { // optional
+		p.next()       // consume "count"
+		s.Count = true // count is true
+	}
+}
+
 // FromExpr = "from" Name "in" Expr "where" Expr "select" Expr
 func (p *parser) fromExpr(pos Pos) Expr {
 	if trace {
@@ -1038,6 +1045,7 @@ func (p *parser) fromExpr(pos Pos) Expr {
 	p.want(_Select)     // consume _Select (still a real keyword)
 	s.A = p.expr()      // consume expression for Select
 	p.limit(s)          // check for optional limit statement
+	p.count(s)          // check for optional count statement
 
 	return s
 }

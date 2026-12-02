@@ -702,7 +702,10 @@ if n != nil {
       - writer/reader: `w.optExpr` / `r.optExpr`, plus `w.Bool(Desc)` / `r.Bool()`
       - reader (the big part): one loop becomes three passes: filter (saving items + keys),
         stable sort by keys (hand-built insertion sort in IR), then project with `select`
-- [ ] `syntax/printer.go`: add a case so the AST can be printed (debug output).
+- [x] `syntax/printer.go`: add a case so the AST can be printed. Needed for error messages
+      that quote a whole query (e.g. `cannot use from x in xs select x count (value of type
+      int) as []int value`); without it types2 panicked mid-check. Update it with every new
+      clause.
 - [ ] `syntax/positions.go` `EndPos`: add `case *FromExpr: m = n.A`, so the scope's recorded
       end is correct. Not required, since lookup doesn't use it.
 - [ ] Cleanup in `from.go`: drop `(isFuncInst bool)` and fix the doc comment ("range

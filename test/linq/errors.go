@@ -1,4 +1,4 @@
-// errorcheck
+// errorcheck -e
 
 // test the type checker's errors for queries
 
@@ -24,6 +24,10 @@ func main() {
 	_ = from x in xs where true select x limit 1.5   // ERROR "must be an integer"
 	_ = from x in xs where true select x limit f     // ERROR "must be an integer"
 	_ = from x in xs where true select x limit x     // ERROR "undefined: x"
+
+	var s []int = from x in xs select x count        // ERROR "cannot use"
+	_ = s
+	_ = (from x in xs select x count)[0]             // ERROR "cannot index"
 
 	_ = from x in xs where true select x
 	_ = x // ERROR "undefined: x"

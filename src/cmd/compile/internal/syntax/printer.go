@@ -454,6 +454,27 @@ func (p *printer) printRawNode(n Node) {
 	case *ListExpr:
 		p.printExprList(n.ElemList)
 
+	// from X in Y [where E] [orderby K [descending]] select A [limit N] [count]
+	// (contextual keywords are printed as _Name followed by their text; select is a real token)
+	case *FromExpr:
+		p.print(_Name, "from", blank, n.X, blank, _Name, "in", blank, n.Y)
+		if n.E != nil {
+			p.print(blank, _Name, "where", blank, n.E)
+		}
+		if n.OrderBy != nil {
+			p.print(blank, _Name, "orderby", blank, n.OrderBy)
+			if n.Desc {
+				p.print(blank, _Name, "descending")
+			}
+		}
+		p.print(blank, _Select, blank, n.A)
+		if n.N != nil {
+			p.print(blank, _Name, "limit", blank, n.N)
+		}
+		if n.Count {
+			p.print(blank, _Name, "count")
+		}
+
 	case *ArrayType:
 		var len any = _DotDotDot
 		if n.Len != nil {
