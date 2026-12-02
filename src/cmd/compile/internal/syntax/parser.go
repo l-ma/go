@@ -992,6 +992,13 @@ func (p *parser) wantInQuery(word string) {
 	p.advance()
 }
 
+func (p *parser) where(s *FromExpr) {
+	if p.tok == _Name && p.lit == "where" { // optional
+		p.next()       // consume "where"
+		s.E = p.expr() // cconsume expression for Where
+	}
+}
+
 func (p *parser) orderBy(s *FromExpr) {
 	if p.tok == _Name && p.lit == "orderby" { // optional
 		p.next()                                     // consume "orderby"
@@ -1023,15 +1030,14 @@ func (p *parser) fromExpr(pos Pos) Expr {
 	s.pos = pos
 
 	// "from" was already consumed in the case _Name
-	s.X = p.name()         // consume name for From
-	p.wantInQuery("in")    // consume _In
-	s.Y = p.expr()         // consume expresion for In
-	p.wantInQuery("where") // consume _Where
-	s.E = p.expr()         // consume expression for Where
-	p.orderBy(s)           // check for optional orderby statement
-	p.want(_Select)        // consume _Select (still a real keyword)
-	s.A = p.expr()         // consume expression for Select
-	p.limit(s)             // check for optional limit statement
+	s.X = p.name()      // consume name for From
+	p.wantInQuery("in") // consume _In
+	s.Y = p.expr()      // consume expresion for In
+	p.where(s)          // check for optional where statement
+	p.orderBy(s)        // check for optional orderby statement
+	p.want(_Select)     // consume _Select (still a real keyword)
+	s.A = p.expr()      // consume expression for Select
+	p.limit(s)          // check for optional limit statement
 
 	return s
 }

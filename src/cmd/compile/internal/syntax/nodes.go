@@ -244,7 +244,7 @@ type (
 	FromExpr struct {
 		X       *Name // from X
 		Y       Expr  // in Y
-		E       Expr  // where E
+		E       Expr  // where E (nil if absent)
 		OrderBy Expr  // optional orderby (nil if absent)
 		Desc    bool  // descending (we use descending because if the orderby doesn't specify desc or asc the bool stays false and it correctly means asc as the default instead of desc)
 		A       Expr  // select A

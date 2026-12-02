@@ -48,14 +48,16 @@ func (check *Checker) fromExpr(x *operand, e *syntax.FromExpr) (isFuncInst bool)
 	check.openScope(e, "from")                                     // start a new, empty dictionary for this query
 	defer check.closeScope()                                       // throw it away when fromExpr returns
 	obj := newVar(LocalVar, e.X.Pos(), check.pkg, e.X.Value, elem) // make a variable (in our first example: name "num", type int)
-	check.declare(check.scope, e.X, obj, syntax.StartPos(e.E))     // put "num" -> that variable in the dictionary
+	check.declare(check.scope, e.X, obj, syntax.EndPos(e.Y))       // X is visible from the end of "in Y" (Y is never nil) -- this states the position from which X is available
 
 	// check that E is a boolean
 	// taken from if and for statements (stmt.go:599)
-	var cond operand
-	check.expr(nil, &cond, e.E)
-	if cond.isValid() && !allBoolean(cond.typ()) {
-		check.error(e.E, InvalidCond, "non-boolean condition in where clause")
+	if e.E != nil {
+		var cond operand
+		check.expr(nil, &cond, e.E)
+		if cond.isValid() && !allBoolean(cond.typ()) {
+			check.error(e.E, InvalidCond, "non-boolean condition in where clause")
+		}
 	}
 
 	// check that OrderBy is a valid key
