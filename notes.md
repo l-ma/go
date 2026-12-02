@@ -568,6 +568,102 @@ output didn't end with a newline. Add `fmt.Println()` after the loop to get rid 
 
 ---
 
+## 7. Writing the IR code in the reader implementation for new clauses
+
+Most changes (reordering clauses, new keywords, new errors, stricter checks) only touch the
+parser and types2. The reader comes in when a feature changes **what code the query runs**.
+It always follows the same recipe.
+
+### Recipe
+
+1. **Read the new field** in `case exprFrom` at the same spot the writer wrote it
+   (e.g. `n := r.optExpr()` right after `sel := r.expr()`, matching `w.optExpr(expr.N)`).
+   If you move one side, move the other.
+2. **Write the Go you want generated** as a line in the big comment at the top of the case,
+   marked `[clause]`, so each section of code maps to a line of the comment.
+3. **Translate each piece** with the table below, building from the inside out (a node's
+   children must exist before the node).
+4. **Store an expression from the stream in a temp if it's used more than once.** IR is a
+   tree: expression nodes can't appear in two places, but `*ir.Name`s (variables) can. A temp
+   also makes sure the user's expression is evaluated exactly once.
+5. **Add the new statements to `init`** in the order they should run, each wrapped in
+   `typecheck.Stmt(r.curfn, ...)`. A statement that's built but not added to `init` never
+   runs (and Go complains `declared and not used` if it's a variable). Statements can also
+   ride along inside another statement's init list (`stmt.PtrInit().Append(...)`), like
+   `if x := ...; cond {}`. Then only the outer statement goes in `init`.
+6. **Rebuild** (`go install cmd/compile`), run the program, then `go test
+   cmd/internal/testdir -run='Test/linq/'`.
+
+### Go -> IR table
+
+| Go you want | IR to build |
+|---|---|
+| hidden variable of type T | `r.temp(pos, T)` |
+| types `int` / `bool` / `[]T` | `types.Types[types.TINT]` / `types.Types[types.TBOOL]` / `types.NewSlice(T)` |
+| `5` | `ir.NewBasicLit(pos, types.Types[types.TINT], constant.MakeInt64(5))` |
+| `a = b` | `ir.NewAssignStmt(pos, a, b)` (`b` = `nil` means the zero value) |
+| `a += 1` | `ir.NewAssignOpStmt(pos, ir.OADD, a, one)` |
+| `a, b = c, d` | `ir.NewAssignListStmt(pos, ir.OAS2, []ir.Node{a, b}, []ir.Node{c, d})` |
+| `x < y` (also `OGT OLE OGE OEQ ONE OADD OSUB OMUL OMOD`) | `ir.NewBinaryExpr(pos, ir.OLT, x, y)` |
+| `x && y` / `x \|\| y` | `ir.NewLogicalExpr(pos, ir.OANDAND, x, y)` / `ir.OOROR` |
+| `!x` | `ir.NewUnaryExpr(pos, ir.ONOT, x)` |
+| `len(s)` | `ir.NewUnaryExpr(pos, ir.OLEN, s)` |
+| `s[i]` | `ir.NewIndexExpr(pos, s, i)` |
+| `s[lo:hi]` (`nil` for a missing bound) | `ir.NewSliceExpr(pos, ir.OSLICE, s, lo, hi, nil)` |
+| `append(s, v)` | `ir.NewCallExpr(pos, ir.OAPPEND, nil, []ir.Node{s, v})`, then set `.RType` (an `r.rtype(pos)` read from the stream) |
+| `int(x)` | `typecheck.Conv(r.curfn, x, types.Types[types.TINT])` |
+| `if c { body }` | `ir.NewIfStmt(pos, c, body, nil)` |
+| `if init; c { body }` | build the `if`, then `ifStmt.PtrInit().Append(init)` |
+| `for init; cond; post { body }` | `ir.NewForStmt(pos, init, cond, post, body, false)` |
+| `for _, x := range y { body }` | see `rang` in `case exprFrom` (needs `rang.Def = r.initDefn(...)`) |
+| a statement list as an expression's value | `ir.InitExpr(stmts, value)` |
+
+### Worked example: `limit N`
+
+Go we want, after the sort:
+
+```go
+if lim := int(N); lim < len(tmp) {
+	tmp = tmp[:lim]
+}
+```
+
+```go
+// if lim := int(N); lim < len(tmp) { tmp = tmp[:lim] }     [limit]
+var limitIf ir.Node
+if n != nil {
+	// lim := int(N)   (a temp, because N is used twice and IR nodes can't be shared)
+	lim := r.temp(pos, types.Types[types.TINT])
+	setLim := ir.NewAssignStmt(pos, lim, typecheck.Conv(r.curfn, n, types.Types[types.TINT]))
+
+	// tmp = tmp[:lim]
+	cut := ir.NewAssignStmt(pos, tmp, ir.NewSliceExpr(pos, ir.OSLICE, tmp, nil, lim, nil))
+
+	// if <setLim>; lim < len(tmp) { <cut> }
+	ifStmt := ir.NewIfStmt(pos,
+		ir.NewBinaryExpr(pos, ir.OLT, lim, ir.NewUnaryExpr(pos, ir.OLEN, tmp)),
+		[]ir.Node{cut}, nil)
+	ifStmt.PtrInit().Append(setLim) // runs before the condition; typecheck checks it too
+	limitIf = ifStmt
+}
+// ...
+if n != nil {
+	init = append(init, typecheck.Stmt(r.curfn, limitIf)) // if lim := int(N); lim < len(tmp) { ... }
+}
+```
+
+### Common reader errors
+
+| error | usual cause |
+|---|---|
+| `declared and not used: x` | built a node but never put it in `init` (or `:=` inside an `if` shadowed the outer variable; use `=`) |
+| `locals table has desynced`, `unhandled expression`, odd panics | writer and reader read/write in different orders |
+| `... missed typecheck` | a new statement wasn't wrapped in `typecheck.Stmt` |
+| `mismatched types` / invalid operation in typecheck | operands of different types, e.g. `int64 < int`; convert with `typecheck.Conv` |
+| strange results or crashes in later passes | the same expression node used in two places; put it in a temp first |
+
+---
+
 ## Next steps / TODO
 
 - [x] **`syntax/walk.go`:** add a case so the tree walker can visit `FromExpr`'s children
