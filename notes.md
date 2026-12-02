@@ -6,15 +6,36 @@ Goal: support LINQ-style queries as an expression:
 var numQuery = from num in numbers where (num % 2) == 0 select num   // []int
 ```
 
-Grammar:
+Grammar (`[ ]` = optional):
 
 ```
-FromExpr = "from" Name "in" Expr "where" Expr "select" Expr
-           "from" X    "in" Y    "where" E    "select" A
+from X in Y [where E] [orderby K [ascending|descending]] select A [limit N]
 ```
 
-**Status: works end to end.** `go run my-tests/main.go` prints `0 2 4 6` (commit b8f67dd763).
-Next: optional `orderby` (`my-tests/two.go`, see TODO).
+### Supported clauses
+
+| clause | required? | field | what it does | rules (checked in `types2/from.go`) |
+|---|---|---|---|---|
+| `from X` | required | `X` | names the variable for the current element | X is visible in where / orderby / select, not in Y or N |
+| `in Y` | required | `Y` | the data to query | must be a slice or array |
+| `where E` | optional | `E` (nil if absent) | keeps elements where E is true | must be boolean |
+| `orderby K` | optional | `OrderBy` (nil if absent) | sorts by K (stable insertion sort) | K must support `<` |
+| `ascending` / `descending` | optional, only after `orderby K` | `Desc` | sort direction (default: ascending) | none |
+| `select A` | required | `A` | what each result is; the query is `[]T` with T = type of A | untyped constants default (e.g. `select 1` -> `int`) |
+| `limit N` | optional | `N` (nil if absent) | keeps the first N results (after sorting) | must be an integer; evaluated once |
+
+- **Clause order is fixed**, as in the grammar line above.
+- **Keywords:** `select` is Go's real keyword. `from`, `in`, `where`, `orderby`, `ascending`,
+  `descending` and `limit` are contextual: plain names to the scanner, recognized only by
+  position, so they still work as variable names.
+- **The query must stay on one line** (Go inserts a semicolon after a name at the end of a line).
+- **An unused X is an error** (`declared and not used`), like an unused `range` variable.
+- **Queries can be nested:** as Y, or inside where / select.
+- **Not supported yet:** `let`, `join`, `group by`, `into`, multiple orderby keys, several
+  `from` clauses, and queries at package level.
+
+**Status: works end to end.** Tests: `go test cmd/internal/testdir -run='Test/linq/'` (from
+`src/`). Small example programs: `src/my-tests/`.
 
 ---
 
