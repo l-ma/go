@@ -91,15 +91,17 @@ go generate tokens.go
 
 ## Notes on the `from` expression
 
-- `from`, `in`, `where` are contextual keywords, not tokens. The scanner is
-  unchanged from stock Go and returns them as `_Name` with `p.lit` set. Making them
-  real keywords broke the std library, e.g.
+- Grammar: `from X in Y [where E] [orderby K [ascending|descending]] select A [limit N] [count]`
+  (full table of clauses at the top of `notes.md`).
+- `from`, `in`, `where`, `orderby`, `ascending`, `descending`, `limit` and `count` are
+  contextual keywords, not tokens. The scanner is unchanged from stock Go and returns
+  them as `_Name` with `p.lit` set. Making them real keywords broke the std library, e.g.
   `runtime/metrics.go:39:15: syntax error: unexpected in, expected )`,
   because `in` / `from` / `where` are used as variable names everywhere.
 - The parser detects a query in `operand`: a `_Name` with `p.lit == "from"` followed
-  by another `_Name`. `in` / `where` are matched with
+  by another `_Name`. The other contextual keywords are matched with
   `p.tok == _Name && p.lit == word`. `select` is still the real `_Select` keyword.
 - Keep a query on one line: Go inserts a semicolon after a name at the end of a line.
-- New node kinds may also need cases in `syntax/walk.go` and `syntax/printer.go`
-  (otherwise "unknown node" panics when the tree is walked or printed).
-- Next step: type checking (`case *syntax.FromExpr` in `types2/expr.go`, `types2/from.go`).
+- New node kinds need cases in `syntax/walk.go` and `syntax/printer.go`
+  (otherwise "unknown node" panics when the tree is walked or printed). When adding a
+  clause, update both (the printer is used for error messages that quote a query).

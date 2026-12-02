@@ -1027,7 +1027,7 @@ func (p *parser) count(s *FromExpr) {
 	}
 }
 
-// FromExpr = "from" Name "in" Expr "where" Expr "select" Expr
+// FromExpr = from X in Y [where E] [orderby K [ascending|descending]] select A [limit N] [count]
 func (p *parser) fromExpr(pos Pos) Expr {
 	if trace {
 		defer p.trace("fromExpr")()

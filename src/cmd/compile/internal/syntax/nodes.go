@@ -239,8 +239,7 @@ type (
 		expr
 	}
 
-	// FromExpr -> "from" Name "in" Expr "where" Expr "select" Expr
-	// FromExpr -> "from" X "in" Y "where" E "select" A
+	// from X in Y [where E] [orderby K [ascending|descending]] select A [limit N] [count]
 	FromExpr struct {
 		X       *Name // from X
 		Y       Expr  // in Y
@@ -248,8 +247,8 @@ type (
 		OrderBy Expr  // optional orderby (nil if absent)
 		Desc    bool  // descending (we use descending because if the orderby doesn't specify desc or asc the bool stays false and it correctly means asc as the default instead of desc)
 		A       Expr  // select A
-		N       Expr  // limit N
-		Count   bool  // optional count
+		N       Expr  // limit N (nil if absent)
+		Count   bool  // optional count (query is number of results)
 		expr
 	}
 

@@ -2498,7 +2498,7 @@ func (r *reader) expr() (res ir.Node) {
 		//      }
 		//      <sort keys, moving tmp's elements along>              [orderby] (built by r.sortByKeys)
 		// 		<take only the limited size of tmp requested>		  [limit]
-		//      // value of the expression: tmp
+		//      // value of the expression: tmp, or len(tmp)          [count]
 		//
 		// keys and tmp are two columns from one table: keys[k] is the sort key of tmp[k].
 		// the sort is a stable insertion sort (ascending, or descending if desc) that swaps

@@ -1179,7 +1179,7 @@ func (check *Checker) exprInternal(T *target, x *operand, e syntax.Expr) exprKin
 		x.mode_ = commaok
 		x.typ_ = T
 
-	// FromExpr -> "from" X "in" Y "where" E "select" A
+	// FromExpr -> from X in Y [where E] [orderby K [ascending|descending]] select A [limit N] [count]
 	// X must be type T
 	// Y must be a data structure that you can query over containing elements of type T
 	// E must be a boolean

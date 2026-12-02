@@ -63,7 +63,7 @@ const (
 	exprRecv
 	exprReshape
 	exprRuntimeBuiltin // a reference to a runtime function from transformed syntax. Followed by string name, e.g., "panicrangeexit"
-	exprFrom           // from X in Y where E select A
+	exprFrom           // from X in Y [where E] [orderby K [ascending|descending]] select A [limit N] [count]
 )
 
 type codeAssign int

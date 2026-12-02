@@ -9,9 +9,9 @@ import (
 
 // fromExpr type-checks a query expression of form
 //
-//	from X in Y where E [orderby K [ascending|descending]] select A [limit N]
+//	from X in Y [where E] [orderby K [ascending|descending]] select A [limit N] [count]
 //
-// and sets x to a value of type []T, where T is the type of A.
+// and sets x to a value of type []T, where T is the type of A (or int with count).
 // adapted from src/cmd/compile/internal/types2/range.go
 func (check *Checker) fromExpr(x *operand, e *syntax.FromExpr) (isFuncInst bool) {
 	// check the data structure Y first (what it is and what type its elements are)
