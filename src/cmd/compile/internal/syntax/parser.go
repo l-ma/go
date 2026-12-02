@@ -1006,6 +1006,13 @@ func (p *parser) orderBy(s *FromExpr) {
 	}
 }
 
+func (p *parser) limit(s *FromExpr) {
+	if p.tok == _Name && p.lit == "limit" { // optional
+		p.next()       // consume "limit"
+		s.N = p.expr() // consume and store the value
+	}
+}
+
 // FromExpr = "from" Name "in" Expr "where" Expr "select" Expr
 func (p *parser) fromExpr(pos Pos) Expr {
 	if trace {
@@ -1024,6 +1031,7 @@ func (p *parser) fromExpr(pos Pos) Expr {
 	p.orderBy(s)           // check for optional orderby statement
 	p.want(_Select)        // consume _Select (still a real keyword)
 	s.A = p.expr()         // consume expression for Select
+	p.limit(s)             // check for optional limit statement
 
 	return s
 }

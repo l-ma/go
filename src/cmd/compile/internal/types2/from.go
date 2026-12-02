@@ -7,9 +7,9 @@ import (
 	. "internal/types/errors"
 )
 
-// fromExpr type-checks a range statement of form
+// fromExpr type-checks a query expression of form
 //
-//	from X in Y where E select A
+//	from X in Y where E [orderby K [ascending|descending]] select A [limit N]
 //
 // and sets x to a value of type []T, where T is the type of A.
 // adapted from src/cmd/compile/internal/types2/range.go
@@ -33,6 +33,17 @@ func (check *Checker) fromExpr(x *operand, e *syntax.FromExpr) (isFuncInst bool)
 		return
 	}
 
+	// check that N is an integer before creating X
+	// N is evaluated once for the whole query (like Y) so it shouldn't see X (because it shouldn't be able to use the query's variable)
+	if e.N != nil {
+		var n operand                             // blank form for N
+		check.expr(nil, &n, e.N)                  // fill it in with what N is and its type
+		check.assignment(&n, nil, "limit clause") // turns an untyped constant like limit 2 into an int
+		if n.isValid() && !allInteger(n.typ()) {  // skip if N already had its own error
+			check.errorf(&n, InvalidIndex, "limit %s must be an integer", &n)
+		}
+	}
+
 	// create X so that E and A can find it
 	check.openScope(e, "from")                                     // start a new, empty dictionary for this query
 	defer check.closeScope()                                       // throw it away when fromExpr returns
@@ -47,6 +58,7 @@ func (check *Checker) fromExpr(x *operand, e *syntax.FromExpr) (isFuncInst bool)
 		check.error(e.E, InvalidCond, "non-boolean condition in where clause")
 	}
 
+	// check that OrderBy is a valid key
 	if e.OrderBy != nil {
 		var key operand                               // create a "blank form" for the type checker with meta info about the expression (what kind it is, type, value, which builtin, etc)
 		check.expr(nil, &key, e.OrderBy)              // the blank form is then filled in by the actual call to check.expr (args: the type we expect if any (here it's no expected type, so nil), the form to fill in, the expression to check)
@@ -66,6 +78,7 @@ func (check *Checker) fromExpr(x *operand, e *syntax.FromExpr) (isFuncInst bool)
 		x.invalidate()
 		return
 	}
+
 	x.mode_ = value
 	x.typ_ = NewSlice(a.typ())
 	return

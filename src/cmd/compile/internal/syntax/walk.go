@@ -178,6 +178,9 @@ func (w walker) node(n Node) {
 			w.node(n.OrderBy)
 		}
 		w.node(n.A)
+		if n.N != nil {
+			w.node(n.N)
+		}
 
 	// types
 	case *ArrayType:
