@@ -1,0 +1,56 @@
+GO -> IR
+
+┌───────────────────────────────┬────────────────────────────────────────────────────────────────────────┐
+│ Go you want                   │ IR to build                                                            │
+├───────────────────────────────┼────────────────────────────────────────────────────────────────────────┤
+│ hidden variable of type T     │ r.temp(pos, T)                                                         │
+├───────────────────────────────┼────────────────────────────────────────────────────────────────────────┤
+│ types int / bool / []T        │ types.Types[types.TINT] / types.Types[types.TBOOL] / types.NewSlice(T) │
+├───────────────────────────────┼────────────────────────────────────────────────────────────────────────┤
+│ 5                             │ ir.NewBasicLit(pos, types.Types[types.TINT], constant.MakeInt64(5))    │
+├───────────────────────────────┼────────────────────────────────────────────────────────────────────────┤
+│ a = b                         │ ir.NewAssignStmt(pos, a, b)   (b = nil means the zero value)           │
+├───────────────────────────────┼────────────────────────────────────────────────────────────────────────┤
+│ a += 1                        │ ir.NewAssignOpStmt(pos, ir.OADD, a, one)                               │
+├───────────────────────────────┼────────────────────────────────────────────────────────────────────────┤
+│ a, b = c, d                   │ ir.NewAssignListStmt(pos, ir.OAS2, []ir.Node{a, b}, []ir.Node{c, d})   │
+├───────────────────────────────┼────────────────────────────────────────────────────────────────────────┤
+│ x < y                         │ ir.NewBinaryExpr(pos, ir.OLT, x, y)                                    │
+│   (also OGT OLE OGE OEQ ONE   │                                                                        │
+│    OADD OSUB OMUL OMOD)       │                                                                        │
+├───────────────────────────────┼────────────────────────────────────────────────────────────────────────┤
+│ x && y  /  x || y             │ ir.NewLogicalExpr(pos, ir.OANDAND, x, y)  /  ir.OOROR                  │
+├───────────────────────────────┼────────────────────────────────────────────────────────────────────────┤
+│ !x                            │ ir.NewUnaryExpr(pos, ir.ONOT, x)                                       │
+├───────────────────────────────┼────────────────────────────────────────────────────────────────────────┤
+│ len(s)                        │ ir.NewUnaryExpr(pos, ir.OLEN, s)                                       │
+├───────────────────────────────┼────────────────────────────────────────────────────────────────────────┤
+│ s[i]                          │ ir.NewIndexExpr(pos, s, i)                                             │
+├───────────────────────────────┼────────────────────────────────────────────────────────────────────────┤
+│ s[lo:hi]                      │ ir.NewSliceExpr(pos, ir.OSLICE, s, lo, hi, nil)                        │
+│   (nil for a missing bound)   │                                                                        │
+├───────────────────────────────┼────────────────────────────────────────────────────────────────────────┤
+│ append(s, v)                  │ ir.NewCallExpr(pos, ir.OAPPEND, nil, []ir.Node{s, v})                  │
+│                               │ then set .RType (an r.rtype(pos) read from the stream)                 │
+├───────────────────────────────┼────────────────────────────────────────────────────────────────────────┤
+│ int(x)                        │ typecheck.Conv(r.curfn, x, types.Types[types.TINT])                    │
+├───────────────────────────────┼────────────────────────────────────────────────────────────────────────┤
+│ if c { body }                 │ ir.NewIfStmt(pos, c, body, nil)                                        │
+├───────────────────────────────┼────────────────────────────────────────────────────────────────────────┤
+│ if init; c { body }           │ build the if, then ifStmt.PtrInit().Append(init)                       │
+├───────────────────────────────┼────────────────────────────────────────────────────────────────────────┤
+│ for init; cond; post { body } │ ir.NewForStmt(pos, init, cond, post, body, false)                      │
+├───────────────────────────────┼────────────────────────────────────────────────────────────────────────┤
+│ for _, x := range y { body }  │ see rang in case exprFrom (needs rang.Def = r.initDefn(...))           │
+├───────────────────────────────┼────────────────────────────────────────────────────────────────────────┤
+│ statements, then a value      │ ir.InitExpr(stmts, value)                                              │
+└───────────────────────────────┴────────────────────────────────────────────────────────────────────────┘
+
+
+REMEMBER
+- Build from the inside out: a node's children must exist before the node.
+- An expression used twice -> put it in a temp first (expression nodes can't be shared,
+  *ir.Name variables can).
+- Every new statement goes into init, in run order, wrapped in typecheck.Stmt(r.curfn, ...).
+  A statement that's built but not in init never runs.
+- Writer and reader must write/read in the same order.
