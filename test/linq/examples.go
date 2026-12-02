@@ -81,7 +81,7 @@ func main() {
 	// count: the query's value is the number of results (an int)
 	{
 		nums := []int{1, 2, 3, 4, 5}
-		var subQueryCount = from x in nums where x < 3 select x + 1 count
-		checkInt("count", subQueryCount, 2)
+		var checkCount = from x in nums where x < 3 select x + 1 count
+		checkInt("count", checkCount, 2)
 	}
 }
