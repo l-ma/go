@@ -16,6 +16,12 @@ func main() {
 	_ = from p in people where true orderby p select p  // ERROR "cannot order by"
 	_ = from x in xs where y > 0 select x        // ERROR "undefined: y"
 
+	f := 2.5
+	_ = from x in xs where true select x limit "two" // ERROR "must be an integer"
+	_ = from x in xs where true select x limit 1.5   // ERROR "must be an integer"
+	_ = from x in xs where true select x limit f     // ERROR "must be an integer"
+	_ = from x in xs where true select x limit x     // ERROR "undefined: x"
+
 	_ = from x in xs where true select x
 	_ = x // ERROR "undefined: x"
 }
