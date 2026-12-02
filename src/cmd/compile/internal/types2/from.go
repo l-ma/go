@@ -82,7 +82,6 @@ func (check *Checker) fromExpr(x *operand, e *syntax.FromExpr) (isFuncInst bool)
 	}
 
 	x.mode_ = value
-
 	if e.Count {
 		x.typ_ = Typ[Int] // count: the query is the number of results
 	} else {
