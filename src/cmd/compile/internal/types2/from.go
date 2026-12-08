@@ -58,6 +58,17 @@ func (check *Checker) fromExpr(x *operand, e *syntax.FromExpr) (isFuncInst bool)
 		if cond.isValid() && !allBoolean(cond.typ()) {
 			check.error(e.E, InvalidCond, "non-boolean condition in where clause")
 		}
+
+		// syntax.Inspect calls passed function once for every node under E
+		syntax.Inspect(e.E, func(n syntax.Node) bool {
+			// check if node inside n is actually *syntax.BasicLit
+			// if yes: lit is that node with the real type and ok = true
+			// if no: lit is nil and ok = false
+			if lit, ok := n.(*syntax.BasicLit); ok && lit.Kind == syntax.IntLit && lit.Value == "10" {
+				check.error(lit, InvalidCond, "where clause can't contain 10")
+			}
+			return true // keep looking inside the other nodes
+		})
 	}
 
 	// check that OrderBy is a valid key
